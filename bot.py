@@ -190,12 +190,25 @@ def process_amount(chat_id, user, amount_text, kind):
         record["balance"] -= amount
     request_id = new_request(db, kind, uid, amount)
     save_db(db)
-    STATES.pop(uid, None)
     label = "Пополнение" if kind == "deposit" else "Вывод"
-    send(chat_id, "%s на сумму <b>%s сом</b> оформлено. Номер заявки: <code>#%s</code>." %
-         (label, amount, request_id) + ("\n\nОтправьте чек или скриншот оплаты сюда." if kind == "deposit" else "\n\nЗаявка отправлена администратору."), back_keyboard())
-    admin_notify("%s #%s\nПользователь: %s\nСумма: %s сом" %
-                 (label, request_id, uid, amount), request_id, kind)
+    if kind == "deposit":
+        STATES[uid] = "receipt:" + request_id
+        caption = ("Заявка на пополнение <b>#%s</b> на сумму <b>%s сом</b> создана.\n"
+                   "Выберите банк, оплатите и отправьте сюда фото или файл чека." % (request_id, amount))
+        qr_path = ROOT / "assets" / "payment_qr.png"
+        if qr_path.exists():
+            with qr_path.open("rb") as image_file:
+                api("sendPhoto", {"chat_id": chat_id, "caption": caption},
+                    {"photo": ("payment_qr.png", image_file.read(), "image/png")})
+            send(chat_id, "Выберите банк для оплаты:", bank_keyboard())
+        else:
+            send(chat_id, caption + "\n\nQR-код появится после добавления файла assets/payment_qr.png.", bank_keyboard())
+    else:
+        STATES.pop(uid, None)
+        send(chat_id, "%s на сумму <b>%s сом</b> оформлено. Номер заявки: <code>#%s</code>.\n\nЗаявка отправлена администратору." %
+             (label, amount, request_id), back_keyboard())
+        admin_notify("%s #%s\nПользователь: %s\nСумма: %s сом" %
+                     (label, request_id, uid, amount), request_id, kind)
 
 
 def handle_message(message):
@@ -279,10 +292,14 @@ def handle_callback(query):
         bank = data.split(":", 1)[1]
         url = BANK_URLS.get(bank)
         if url:
-            edit(chat_id, message_id, "Вы выбрали <b>%s</b>. Перейдите в приложение банка и оплатите по реквизитам, указанным в заявке. После оплаты отправьте чек." % bank,
-                 [[{"text": "❌ Артка", "callback_data": "deposit"}]])
+            edit(chat_id, message_id, "Вы выбрали <b>%s</b>. После оплаты вернитесь сюда и отправьте фото или файл чека." % bank,
+                 [[{"text": "Открыть банк", "url": url}],
+                  [{"text": "Я оплатил — отправить чек", "callback_data": "receipthelp"}],
+                  [{"text": "❌ Артка", "callback_data": "home"}]])
         else:
-            answer_callback(query["id"], "Ссылка для этого банка ещё не настроена.")
+            answer_callback(query["id"], "Для этого банка пока не задана официальная ссылка.")
+    elif data == "receipthelp":
+        send(chat_id, "Отправьте фото или PDF/файл чека ответным сообщением. Заявка будет передана администратору на проверку.", back_keyboard())
     elif data.startswith("admin:"):
         parts = data.split(":")
         if len(parts) != 4 or int(user.get("id", 0)) not in ADMIN_IDS:
