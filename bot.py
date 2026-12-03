@@ -6,6 +6,8 @@
 import base64
 import hashlib
 import json
+import os
+import pickle
 import time
 import urllib.request
 import urllib.parse
@@ -14,7 +16,7 @@ from pathlib import Path
 # ============================================================
 # SETTINGS
 # ============================================================
-TOKEN = "ВСТАВЬ_НОВЫЙ_ТОКЕН_СЮДА"
+TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 ADMIN_ID = 1894578855
 
 ACCOUNT_NAME = "BAKTIYAR YRYSBAEV"
@@ -35,6 +37,46 @@ MIN_AMOUNT = 500
 MAX_AMOUNT = 500000
 
 API = "https://api.telegram.org/bot" + TOKEN + "/"
+
+# Railway Volume: set DATA_DIR=/data and mount a persistent volume there.
+DATA_DIR = Path(os.environ.get("DATA_DIR", "data"))
+STATE_FILE = DATA_DIR / "bot_state.pkl"
+
+
+def load_state():
+    global USERS, TOPUPS, WITHDRAWS
+    global NEXT_TOPUP_ID, NEXT_WITHDRAW_ID
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        if STATE_FILE.exists():
+            with STATE_FILE.open("rb") as file:
+                state = pickle.load(file)
+            USERS = state.get("users", {})
+            TOPUPS = state.get("topups", {})
+            WITHDRAWS = state.get("withdraws", {})
+            NEXT_TOPUP_ID = state.get("next_topup_id", 1)
+            NEXT_WITHDRAW_ID = state.get("next_withdraw_id", 1)
+            print("STATE LOADED:", len(USERS), "users")
+    except Exception as error:
+        print("STATE LOAD ERROR:", repr(error))
+        raise
+
+
+def save_state():
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    state = {
+        "users": USERS,
+        "topups": TOPUPS,
+        "withdraws": WITHDRAWS,
+        "next_topup_id": NEXT_TOPUP_ID,
+        "next_withdraw_id": NEXT_WITHDRAW_ID,
+    }
+    temporary = STATE_FILE.with_suffix(".tmp")
+    with temporary.open("wb") as file:
+        pickle.dump(state, file, protocol=pickle.HIGHEST_PROTOCOL)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(temporary, STATE_FILE)
 
 # Original QR is embedded in the file.
 # The bank buttons additionally receive a NEW dynamic payment link
@@ -1792,14 +1834,11 @@ def process_update(update):
 # RUN
 # ============================================================
 def run():
-    if TOKEN == (
-        "ВСТАВЬ_НОВЫЙ_ТОКЕН_СЮДА"
-    ):
-        print(
-            "ОШИБКА: вставь новый токен "
-            "бота в TOKEN."
-        )
+    if not TOKEN:
+        print("CONFIG ERROR: set BOT_TOKEN in Railway Variables.")
         return
+
+    load_state()
 
     api(
         "deleteWebhook",
@@ -1852,9 +1891,10 @@ def run():
                     + 1
                 )
 
-                process_update(
-                    update
-                )
+                try:
+                    process_update(update)
+                finally:
+                    save_state()
 
         except KeyboardInterrupt:
             print("BOT STOPPED")
