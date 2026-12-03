@@ -1,356 +1,1872 @@
-#!/usr/bin/env python3
-"""xKassa-style Telegram bot MVP. Python standard library only."""
+# -*- coding: utf-8 -*-
+# xKassa — fresh one-file MVP for Pydroid 3
+# Runtime dependencies: Python standard library ONLY.
+# No aiogram, telebot, requests or qrcode are required.
+
+import base64
+import hashlib
 import json
-import os
 import time
-import urllib.parse
 import urllib.request
+import urllib.parse
 from pathlib import Path
-from threading import Lock
 
-ROOT = Path(__file__).resolve().parent
-DATA_DIR = ROOT / "data"
-DATA_DIR.mkdir(exist_ok=True)
-DB_FILE = DATA_DIR / "database.json"
+# ============================================================
+# SETTINGS
+# ============================================================
+TOKEN = "ВСТАВЬ_НОВЫЙ_ТОКЕН_СЮДА"
+ADMIN_ID = 1894578855
 
-try:
-    import config
-    BOT_TOKEN = getattr(config, "BOT_TOKEN", "")
-    ADMIN_IDS = set(int(x) for x in getattr(config, "ADMIN_IDS", []) if str(x).isdigit())
-    PROMO_CODE = getattr(config, "PROMO_CODE", "XKASSAKG")
-    BANK_URLS = getattr(config, "BANK_URLS", {})
-except Exception:
-    BOT_TOKEN = os.getenv("BOT_TOKEN", "")
-    ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
-    PROMO_CODE = os.getenv("PROMO_CODE", "XKASSAKG")
-    BANK_URLS = {}
+ACCOUNT_NAME = "BAKTIYAR YRYSBAEV"
+ACCOUNT_NUMBER = "1180000365361016"
 
-API = "https://api.telegram.org/bot" + BOT_TOKEN + "/"
-LOCK = Lock()
-STATES = {}
-BANKS = ["Элкарт", "Мбанк", "Демир Банк", "Бакай24", "МегаПей", "О Деньги!", "Баланс KG", "ОптимаBank"]
+BOT_DESCRIPTION = (
+    "📲 xKassa – ваш надёжный помощник по обработке "
+    "переводов и расчётных операций.\n\n"
+    "💰 Всё без комиссии – 0%!\n"
+    "⏳ Быстро, удобно и круглосуточно 24/7.\n\n"
+    "❗Платформа предоставляет только техническую "
+    "поддержку переводов и расчётов, в рамках "
+    "доступных сервисов."
+)
 
 
-def load_db():
-    if not DB_FILE.exists():
-        return {"users": {}, "deposits": {}, "withdrawals": {}, "next_id": 1}
+MIN_AMOUNT = 500
+MAX_AMOUNT = 500000
+
+API = "https://api.telegram.org/bot" + TOKEN + "/"
+
+# Original QR is embedded in the file.
+# The bank buttons additionally receive a NEW dynamic payment link
+# for the amount entered by the user.
+STATIC_QR_B64 = """iVBORw0KGgoAAAANSUhEUgAAAYgAAAGIAQAAAABzOEqLAAAC9UlEQVR4nO2by27sMAxDDy/m/3+Zd6GHk+66iJuxPUDbeRGVI9gUKUXml49/vwUcxEEcxEEcxIKID4DiuZEBWZaFQWCRvwBPimpfxAeI64yQkYl0mHgen9U3JkW1LyLygeqKO54JZMsan+Tfl65jUYTBCNtYAmNc59mfRbUR4nN9YeHKiOx+c3pU2yOcV99S07sA0QRS+Xn1Or4eEfujMuDgD+WeCEKXR44mRbUv4gNF1EBXuI5UEBXw7RvvXMdSiNwNsSGSP+I1WQELJM2NamOEhEJrOJMQhW4we2THPvpjEsIgJCyEyDI3Si34IQpfvI51EAYbrptCUV9RPKI7YkZUuyLCrQrqTprI7BhJdlDLOa+eR2S9myQRSVBXVcXr8Th+yfOIrneNLF+USOyYK3Xo+LtzEEHlZbLjcE10c64knf0xC2GwUnw4TN3aHMnypQ/fvY5VEEKpL1TOulE1oeQug6dGtTEia1tVX1DIHhod4NRXE88rN4WHBPHFZlf0Q47+mIFIko7KyiUyyuctjk9ZeM6rxxGVj9GujcZ5Ge8jYTr6YwIiL3f6IVlMtcVLDzb0F1+6jlUQuqYg90NLwZ4Aoo6vSVFtjrCx1Q5VpCYsrG5EtVR/8ToWQJR/RfcFlfzRWqScrdM/n4WI8yr0+fWASuLwRYW8eh0LIJo/PN4Q44eqeZNj3rqOpRBts1+mfYadmIJkelT7ImoMLmesXJuCaJsHrZz5q3l8Prp/7nL3MimanfV5Ue2OSO2RLlWq8255mPxwclQ7Imp+N0dLhjlS2rymT6ZGtS8i+7UudySnSYBsQ6nq4HJM3rmOVRDDL6HpotzElCF9g46OPn8ccbs/CqoDoi54RzMqE/LOdayC+HF/lIf6yBkHij18zqu/QNTsj6vMVdRWfRPCl6zjSxG3+6NyW6QCkWtT1HzitKi2R6QyDxlYo+yq251lHLMOc6PaEHG/P4r0slzHVhZXSTCnvnocMXzC5/7HQRzEQRzEQayH+A9rZ4UhDShXNQAAAABJRU5ErkJggg=="""
+
+# Your original DemirBank payment fragment.
+BASE_PAYLOAD = (
+    "00020101021132590015qr.demirbank.kg010470011016"
+    "11800003653610161202111302125204482953034175909"
+    "DEMIRBANK6304358D"
+)
+
+USERS = {}
+TOPUPS = {}
+WITHDRAWS = {}
+
+NEXT_TOPUP_ID = 1
+NEXT_WITHDRAW_ID = 1
+
+
+# ============================================================
+# TELEGRAM API
+# ============================================================
+def set_bot_description():
+    # This is Telegram's native "What can this bot do?" description.
+    # It appears before /start and remains at the top of the chat,
+    # exactly like the description card in the user's screenshot.
+    api(
+        "setMyDescription",
+        {
+            "description": BOT_DESCRIPTION
+        }
+    )
+
+
+def api(method, data=None, timeout=60):
     try:
-        return json.loads(DB_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        return {"users": {}, "deposits": {}, "withdrawals": {}, "next_id": 1}
+        body = urllib.parse.urlencode(data or {}).encode("utf-8")
+        req = urllib.request.Request(API + method, data=body)
+        raw = urllib.request.urlopen(req, timeout=timeout)
+        result = json.loads(raw.read().decode("utf-8"))
+
+        if not result.get("ok"):
+            print("API ERROR:", method, result.get("description"))
+
+        return result
+
+    except Exception as e:
+        print("API ERROR:", method, repr(e))
+        return None
 
 
-def save_db(db):
-    tmp = DB_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(db, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(DB_FILE)
+def send(chat_id, text, markup=None):
+    data = {
+        "chat_id": chat_id,
+        "text": text
+    }
+
+    if markup:
+        data["reply_markup"] = json.dumps(
+            markup,
+            ensure_ascii=False
+        )
+
+    return api("sendMessage", data)
 
 
-def api(method, data=None, files=None):
-    if not BOT_TOKEN:
-        raise RuntimeError("Укажи BOT_TOKEN в config.py")
-    data = data or {}
-    if files:
-        boundary = "----xkassaBoundary7MA4YWxkTrZu0gW"
-        chunks = []
-        for key, value in data.items():
-            chunks.append(("--" + boundary + "\r\n").encode())
-            chunks.append(('Content-Disposition: form-data; name="%s"\r\n\r\n' % key).encode())
-            chunks.append(str(value).encode())
-            chunks.append(b"\r\n")
-        for key, item in files.items():
-            filename, payload, mime = item
-            chunks.append(("--" + boundary + "\r\n").encode())
-            chunks.append(('Content-Disposition: form-data; name="%s"; filename="%s"\r\n' % (key, filename)).encode())
-            chunks.append(("Content-Type: %s\r\n\r\n" % mime).encode())
-            chunks.append(payload)
-            chunks.append(b"\r\n")
-        chunks.append(("--" + boundary + "--\r\n").encode())
-        req = urllib.request.Request(API + method, data=b"".join(chunks),
-                                     headers={"Content-Type": "multipart/form-data; boundary=" + boundary})
+def edit(chat_id, message_id, text, markup=None):
+    data = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "text": text
+    }
+
+    if markup:
+        data["reply_markup"] = json.dumps(
+            markup,
+            ensure_ascii=False
+        )
+
+    return api("editMessageText", data)
+
+
+def delete(chat_id, message_id):
+    return api(
+        "deleteMessage",
+        {
+            "chat_id": chat_id,
+            "message_id": message_id
+        }
+    )
+
+
+def answer(callback_id, text=""):
+    data = {
+        "callback_query_id": callback_id
+    }
+
+    if text:
+        data["text"] = text
+
+    return api("answerCallbackQuery", data)
+
+
+def copy_message(to_chat, from_chat, message_id):
+    return api(
+        "copyMessage",
+        {
+            "chat_id": to_chat,
+            "from_chat_id": from_chat,
+            "message_id": message_id
+        }
+    )
+
+
+# ============================================================
+# INLINE KEYBOARDS
+# ============================================================
+def kb(rows):
+    return {
+        "inline_keyboard": rows
+    }
+
+
+def menu_kb():
+    return kb([
+        [
+            {
+                "text": "➕ Толтуруу",
+                "callback_data": "topup"
+            },
+            {
+                "text": "🗳️ Чыгаруу",
+                "callback_data": "withdraw"
+            }
+        ],
+        [
+            {
+                "text": "🎟️ Билеттер",
+                "callback_data": "tickets"
+            },
+            {
+                "text": "📚 Инструкции",
+                "callback_data": "instructions"
+            }
+        ]
+    ])
+
+
+def back_kb():
+    return kb([
+        [
+            {
+                "text": "🔙 Назад",
+                "callback_data": "menu"
+            },
+            {
+                "text": "❌ Артка",
+                "callback_data": "menu"
+            }
+        ]
+    ])
+
+
+# ============================================================
+# QR FILE
+# ============================================================
+def get_qr_file():
+    path = (
+        Path(__file__).resolve().parent
+        / ".xkassa_qr.png"
+    )
+
+    if not path.exists():
+        path.write_bytes(
+            base64.b64decode(STATIC_QR_B64)
+        )
+
+    return str(path)
+
+
+# ============================================================
+# SEND PHOTO — PURE PYTHON MULTIPART
+# ============================================================
+def send_photo(chat_id, file_path, caption, markup=None):
+    boundary = (
+        "----xKassaBoundary"
+        + str(int(time.time() * 1000))
+    )
+
+    body = bytearray()
+
+    fields = {
+        "chat_id": str(chat_id),
+        "caption": caption
+    }
+
+    if markup:
+        fields["reply_markup"] = json.dumps(
+            markup,
+            ensure_ascii=False,
+            separators=(",", ":")
+        )
+
+    for name, value in fields.items():
+        body.extend(
+            ("--" + boundary + "\r\n").encode()
+        )
+        body.extend(
+            (
+                'Content-Disposition: form-data; '
+                'name="' + name + '"\r\n\r\n'
+            ).encode()
+        )
+        body.extend(
+            str(value).encode("utf-8")
+        )
+        body.extend(b"\r\n")
+
+    try:
+        with open(file_path, "rb") as f:
+            image = f.read()
+    except Exception as e:
+        print("QR FILE ERROR:", repr(e))
+        return None
+
+    body.extend(
+        ("--" + boundary + "\r\n").encode()
+    )
+    body.extend(
+        b'Content-Disposition: form-data; '
+        b'name="photo"; filename="qr.png"\r\n'
+    )
+    body.extend(
+        b"Content-Type: image/png\r\n\r\n"
+    )
+    body.extend(image)
+    body.extend(b"\r\n")
+    body.extend(
+        ("--" + boundary + "--\r\n").encode()
+    )
+
+    req = urllib.request.Request(
+        API + "sendPhoto",
+        data=bytes(body),
+        headers={
+            "Content-Type":
+                "multipart/form-data; boundary="
+                + boundary
+        }
+    )
+
+    try:
+        raw = urllib.request.urlopen(
+            req,
+            timeout=60
+        ).read().decode("utf-8")
+
+        result = json.loads(raw)
+
+        if not result.get("ok"):
+            print(
+                "sendPhoto ERROR:",
+                result.get("description")
+            )
+
+        return result
+
+    except Exception as e:
+        print(
+            "sendPhoto HTTP ERROR:",
+            repr(e)
+        )
+        return None
+
+
+# ============================================================
+# QR / ELQR PAYLOAD
+# ============================================================
+def tlv(tag, value):
+    value = str(value)
+    return (
+        tag
+        + f"{len(value):02d}"
+        + value
+    )
+
+
+def parse_tlv(data):
+    fields = []
+    pos = 0
+
+    while pos + 4 <= len(data):
+        tag = data[pos:pos + 2]
+
+        try:
+            length = int(
+                data[pos + 2:pos + 4]
+            )
+        except ValueError:
+            break
+
+        end = pos + 4 + length
+
+        if end > len(data):
+            break
+
+        fields.append(
+            (
+                tag,
+                data[pos + 4:end]
+            )
+        )
+
+        pos = end
+
+    return fields
+
+
+def build_dynamic_payload(amount):
+    """
+    Creates a dynamic ELQR-style payment fragment.
+
+    01 = 12:
+        dynamic payment details.
+
+    Inside field 32:
+        12 = 12 -> payer cannot change amount.
+        13 = 12 -> payer ID cannot be changed.
+
+    54:
+        amount in tyiyn.
+
+    63:
+        SHA-256 checksum, last four characters.
+
+    This follows the NBKR QR specification structure.
+    """
+    root = parse_tlv(
+        BASE_PAYLOAD[:-8]
+        if BASE_PAYLOAD.endswith("6304358D")
+        else BASE_PAYLOAD
+    )
+
+    output = []
+
+    for tag, value in root:
+        if tag == "01":
+            value = "12"
+
+        elif tag == "32":
+            nested = []
+
+            for subtag, subvalue in parse_tlv(value):
+                if subtag == "12":
+                    subvalue = "12"
+
+                elif subtag == "13":
+                    subvalue = "12"
+
+                nested.append(
+                    tlv(
+                        subtag,
+                        subvalue
+                    )
+                )
+
+            value = "".join(nested)
+
+        output.append(
+            tlv(tag, value)
+        )
+
+    amount_tyiyn = str(
+        int(amount) * 100
+    )
+
+    result = ""
+
+    for field in output:
+        # Put amount immediately before supplier name.
+        if field.startswith("59"):
+            result += tlv(
+                "54",
+                amount_tyiyn
+            )
+
+        result += field
+
+    # Field 63 itself is included in the checksum input as "6304".
+    checksum_source = result + "6304"
+
+    digest = hashlib.sha256(
+        checksum_source.encode("utf-8")
+    ).hexdigest()
+
+    checksum = digest[-4:].upper()
+
+    return (
+        result
+        + "6304"
+        + checksum
+    )
+
+
+def make_bank_links(amount):
+    payload = build_dynamic_payload(
+        amount
+    )
+
+    return {
+        "elcart":
+            "https://pay.payqr.kg/#"
+            + payload,
+
+        "mbank":
+            "https://app.mbank.kg/qr/#"
+            + payload,
+
+        "demir":
+            "https://retail.demirbank.kg/qr/#"
+            + payload,
+
+        "bakai":
+            "https://bakai24.app/qr/#"
+            + payload,
+
+        "megapay":
+            "https://megapay.kg/get/qr/#"
+            + payload,
+
+        "odengi":
+            "https://api.dengi.o.kg/qr/#"
+            + payload,
+
+        "balance":
+            "https://balance.kg/qr/#"
+            + payload,
+
+        "optima":
+            "https://optimabank.kg/index.php?lang=ru#"
+            + payload
+    }
+
+
+def bank_keyboard(amount):
+    links = make_bank_links(
+        amount
+    )
+
+    return kb([
+        [
+            {
+                "text": "Элкарт",
+                "url": links["elcart"]
+            },
+            {
+                "text": "MБанк",
+                "url": links["mbank"]
+            }
+        ],
+        [
+            {
+                "text": "Демир Банк",
+                "url": links["demir"]
+            },
+            {
+                "text": "Бакай24",
+                "url": links["bakai"]
+            }
+        ],
+        [
+            {
+                "text": "МегаПей",
+                "url": links["megapay"]
+            },
+            {
+                "text": "О Деньги!",
+                "url": links["odengi"]
+            }
+        ],
+        [
+            {
+                "text": "Баланс KG",
+                "url": links["balance"]
+            },
+            {
+                "text": "ОптимаBank",
+                "url": links["optima"]
+            }
+        ],
+        [
+            {
+                "text": "❌ Артка",
+                "callback_data": "menu"
+            }
+        ]
+    ])
+
+
+# ============================================================
+# USER DATA
+# ============================================================
+def ensure_user(message):
+    chat = message["chat"]["id"]
+    sender = message.get(
+        "from",
+        {}
+    )
+
+    if chat not in USERS:
+        USERS[chat] = {
+            "chat_id": chat,
+            "username":
+                sender.get("username"),
+            "first_name":
+                sender.get("first_name", ""),
+            "state": "menu",
+            "account_id": None,
+            "wallet": None,
+            "withdraw_method": None,
+            "balance": 0
+        }
+
     else:
-        payload = urllib.parse.urlencode({k: json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v
-                                          for k, v in data.items()}).encode()
-        req = urllib.request.Request(API + method, data=payload)
-    with urllib.request.urlopen(req, timeout=60) as response:
-        result = json.loads(response.read().decode("utf-8"))
-    if not result.get("ok"):
-        raise RuntimeError(result.get("description", "Telegram API error"))
-    return result.get("result")
+        USERS[chat]["username"] = (
+            sender.get(
+                "username",
+                USERS[chat].get(
+                    "username"
+                )
+            )
+        )
+
+        USERS[chat]["first_name"] = (
+            sender.get(
+                "first_name",
+                USERS[chat].get(
+                    "first_name",
+                    ""
+                )
+            )
+        )
+
+    return USERS[chat]
 
 
-def send(chat_id, text, keyboard=None):
-    args = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
-    if keyboard:
-        args["reply_markup"] = {"inline_keyboard": keyboard}
-    return api("sendMessage", args)
+# ============================================================
+# TEXT
+# ============================================================
+def info_text(centered=False):
+    """
+    Визуальное центрирование делается пустыми строками.
+    Telegram сам управляет датой "Сегодня"/"Вчера".
+    """
+    content = (
+        "What can this bot do?\n\n"
+        "📲 xKassa — ваш надёжный\n"
+        "помощник по обработке переводов\n"
+        "и расчётных операций.\n\n"
+        "💰 Всё без комиссии – 0%!\n"
+        "⏳ Быстро, удобно и круглосуточно\n"
+        "24/7.\n\n"
+        "❗Платформа предоставляет\n"
+        "только техническую поддержку\n"
+        "переводов и расчётов, в рамках\n"
+        "доступных сервисов."
+    )
+    return ("\n\n\n" + content + "\n\n\n") if centered else content
 
 
-def edit(chat_id, message_id, text, keyboard=None):
-    args = {"chat_id": chat_id, "message_id": message_id, "text": text, "parse_mode": "HTML"}
-    if keyboard is not None:
-        args["reply_markup"] = {"inline_keyboard": keyboard}
-    try:
-        return api("editMessageText", args)
-    except Exception as exc:
-        if "message is not modified" not in str(exc):
-            raise
+
+def main_text(user):
+    # Показываем именно Telegram username пользователя.
+    # Например: @baktiyar123
+    username = user.get("username")
+
+    if username:
+        name = "@" + username
+    else:
+        # Если username у пользователя не установлен,
+        # используем его имя как запасной вариант.
+        name = (
+            user.get("first_name")
+            or "пользователь"
+        )
+
+    return (
+        f"Привет, {name}\n\n"
+        "📥 Пополнение: 0%\n"
+        "📤 Вывод: 0%\n"
+        "🕐 Работаем 24/7\n\n"
+        "💯 Промокод: XKASSAKG\n"
+        "👨‍💻 Поддержка: "
+        "@xkassasupport_bot @xkassa"
+    )
 
 
-def answer_callback(callback_id, text=""):
-    try:
-        api("answerCallbackQuery", {"callback_query_id": callback_id, "text": text})
-    except Exception:
-        pass
 
 
-def main_keyboard():
-    return [
-        [{"text": "🎟️ Билеттериңиз", "callback_data": "tickets"}],
-        [{"text": "➕ Толтуруу", "callback_data": "deposit"},
-         {"text": "🗳️ Чыгаруу", "callback_data": "withdraw"}],
+# ============================================================
+# START
+# ============================================================
+def start(message):
+    user = ensure_user(message)
+    chat = message["chat"]["id"]
+
+    user["state"] = "menu"
+
+    # The "What can this bot do?" text is NOT sent as a chat message.
+    # Telegram displays it using the bot's native description.
+    # This keeps it above the Telegram date separator and /start.
+    send(
+        chat,
+        main_text(user),
+        menu_kb()
+    )
+
+
+# ============================================================
+# TOPUP
+# ============================================================
+def show_topup(chat, message_id):
+    USERS[chat]["state"] = (
+        "topup_method"
+    )
+
+    edit(
+        chat,
+        message_id,
+        "Выберите метод пополнения",
+        kb([
+            [
+                {
+                    "text": "(QR) Любой Банк",
+                    "callback_data": "topup_qr"
+                }
+            ],
+            [
+                {
+                    "text": "❌ Артка",
+                    "callback_data": "menu"
+                }
+            ]
+        ])
+    )
+
+
+def ask_topup_id(chat, message_id):
+    user = USERS[chat]
+    user["state"] = "topup_id"
+
+    rows = []
+
+    if user.get("account_id"):
+        rows.append([
+            {
+                "text":
+                    str(user["account_id"]),
+                "callback_data":
+                    "saved_topup_id"
+            }
+        ])
+
+    rows.append([
+        {
+            "text": "🔙 Назад",
+            "callback_data": "topup"
+        },
+        {
+            "text": "❌ Артка",
+            "callback_data": "menu"
+        }
+    ])
+
+    edit(
+        chat,
+        message_id,
+        "Введите ID аккаунта или "
+        "выберите один из доступных.",
+        kb(rows)
+    )
+
+
+def ask_amount(chat):
+    USERS[chat]["state"] = (
+        "topup_amount"
+    )
+
+    send(
+        chat,
+        "Толуктоо суммасын көрсөтүңүз!\n\n"
+        "Минималдуу: 500 KGS\n"
+        "Максимально: 500 000 KGS",
+        back_kb()
+    )
+
+
+def create_topup(chat, amount):
+    global NEXT_TOPUP_ID
+
+    user = USERS[chat]
+
+    item = {
+        "request_id":
+            NEXT_TOPUP_ID,
+        "chat_id":
+            chat,
+        "account_id":
+            user.get("account_id"),
+        "amount":
+            amount,
+        "status":
+            "awaiting_receipt",
+        "receipt_message_id":
+            None
+    }
+
+    TOPUPS[
+        NEXT_TOPUP_ID
+    ] = item
+
+    NEXT_TOPUP_ID += 1
+
+    return item
+
+
+def show_payment(chat, item):
+    amount = f'{item["amount"]:,}'.replace(
+        ",",
+        " "
+    )
+
+    caption = (
+        f'🆔 ID: {item["account_id"]}\n'
+        f'💰 Төлөм суммасы: {amount} KGS\n'
+        "🎁 Бонус: 0 KGS\n\n"
+        "КӨРСӨТУЛГӨН СУММАНЫ эсепке "
+        "жөнөтүңүз жана ЧЕКТИ ЖӨНӨТҮҢҮЗ"
+    )
+
+    result = send_photo(
+        chat,
+        get_qr_file(),
+        caption,
+        bank_keyboard(
+            item["amount"]
+        )
+    )
+
+    if not result or not result.get("ok"):
+        print(
+            "sendPhoto result:",
+            result
+        )
+
+        send(
+            chat,
+            "⚠️ QR-кодду жөнөтүүдө ката кетти."
+        )
+
+
+# ============================================================
+# RECEIPT
+# ============================================================
+def latest_topup(chat):
+    items = [
+        x for x in TOPUPS.values()
+        if x["chat_id"] == chat
+        and x["status"] ==
+            "awaiting_receipt"
     ]
 
+    if not items:
+        return None
 
-def back_keyboard():
-    return [[{"text": "❌ Артка", "callback_data": "home"}]]
-
-
-def bank_keyboard():
-    rows = []
-    for i in range(0, len(BANKS), 2):
-        rows.append([{"text": BANKS[i], "callback_data": "bank:" + BANKS[i]}] +
-                    ([{"text": BANKS[i + 1], "callback_data": "bank:" + BANKS[i + 1]}] if i + 1 < len(BANKS) else []))
-    rows.append([{"text": "❌ Артка", "callback_data": "home"}])
-    return rows
+    return max(
+        items,
+        key=lambda x:
+            x["request_id"]
+    )
 
 
-def user_record(db, user):
-    uid = str(user["id"])
-    if uid not in db["users"]:
-        db["users"][uid] = {"balance": 0, "tickets": [], "name": user.get("first_name", "дос"),
-                            "username": user.get("username", "")}
+def handle_receipt(message):
+    chat = message["chat"]["id"]
+
+    item = latest_topup(chat)
+
+    if not item:
+        delete(
+            chat,
+            message["message_id"]
+        )
+
+        send(
+            chat,
+            "Сначала создайте заявку "
+            "на пополнение.",
+            menu_kb()
+        )
+        return
+
+    item["status"] = (
+        "receipt_received"
+    )
+
+    item["receipt_message_id"] = (
+        message["message_id"]
+    )
+
+    amount = f'{item["amount"]:,}'.replace(
+        ",",
+        " "
+    )
+
+    send(
+        ADMIN_ID,
+        "📥 НОВАЯ ЗАЯВКА "
+        "НА ПОПОЛНЕНИЕ\n\n"
+        f'🆔 ID аккаунта: '
+        f'{item["account_id"]}\n'
+        f'💰 Сумма: {amount} KGS\n'
+        "🎁 Бонус: 0 KGS\n"
+        "💰 Комиссия: 0%\n\n"
+        f"👤 Telegram ID: {chat}",
+        kb([
+            [
+                {
+                    "text": "✅ Подтвердить",
+                    "callback_data":
+                        "approve_"
+                        + str(
+                            item["request_id"]
+                        )
+                },
+                {
+                    "text": "❌ Отклонить",
+                    "callback_data":
+                        "reject_"
+                        + str(
+                            item["request_id"]
+                        )
+                }
+            ]
+        ])
+    )
+
+    copy_message(
+        ADMIN_ID,
+        chat,
+        message["message_id"]
+    )
+
+    delete(
+        chat,
+        message["message_id"]
+    )
+
+    send(
+        chat,
+        "✅Ваша заявка принята "
+        "на проверку!\n\n"
+        f'🆔 ID: {item["account_id"]}\n'
+        f'💵 Сумма: {amount} KGS\n'
+        "🎁 Бонус: 0 KGS\n"
+        "💰 Комиссия: 0%\n\n"
+        "⚠️ Пополнение занимает "
+        "от 1 секунды до 10 минут.\n"
+        "Пожалуйста подождите!\n\n"
+        "⚠️При сложностях до 3 Часов!\n\n"
+        "✅Вы получите уведомление "
+        "о зачислении средств!\n\n"
+        "Если возникли проблемы 👇\n"
+        "👨‍💻Оператор: "
+        "@xkassasupport_bot @xkassa"
+    )
+
+
+# ============================================================
+# WITHDRAW
+# ============================================================
+def withdraw_menu(chat, message_id):
+    USERS[chat]["state"] = (
+        "withdraw_method"
+    )
+
+    edit(
+        chat,
+        message_id,
+        "Выберите метод вывода",
+        kb([
+            [
+                {
+                    "text": "О!Деньги",
+                    "callback_data":
+                        "wd_odengi"
+                }
+            ],
+            [
+                {
+                    "text": "Компаньон",
+                    "callback_data":
+                        "wd_kompanion"
+                }
+            ],
+            [
+                {
+                    "text": "Оптима",
+                    "callback_data":
+                        "wd_optima"
+                }
+            ],
+            [
+                {
+                    "text": "(QR) Любой Банк",
+                    "callback_data":
+                        "wd_qr"
+                }
+            ],
+            [
+                {
+                    "text": "MBank",
+                    "callback_data":
+                        "wd_mbank"
+                }
+            ],
+            [
+                {
+                    "text": "❌ Артка",
+                    "callback_data":
+                        "menu"
+                }
+            ]
+        ])
+    )
+
+
+def ask_wallet(chat, message_id, method):
+    USERS[chat]["state"] = (
+        "withdraw_wallet"
+    )
+
+    USERS[chat]["withdraw_method"] = (
+        method
+    )
+
+    edit(
+        chat,
+        message_id,
+        "Введите номер кошелька "
+        "или отправьте QR-код.",
+        back_kb()
+    )
+
+
+def ask_withdraw_id(chat):
+    user = USERS[chat]
+
+    user["state"] = (
+        "withdraw_id"
+    )
+    if user.get("account_id"):
+        send(
+            chat,
+            "Введите ID аккаунта "
+            "или выберите один из доступных.",
+            kb([
+                [
+                    {
+                        "text":
+                            str(
+                                user["account_id"]
+                            ),
+                        "callback_data":
+                            "saved_withdraw_id"
+                    }
+                ],
+                [
+                    {
+                        "text": "🔙 Назад",
+                        "callback_data":
+                            "withdraw"
+                    },
+                    {
+                        "text": "❌ Артка",
+                        "callback_data":
+                            "menu"
+                    }
+                ]
+            ])
+        )
     else:
-        db["users"][uid]["name"] = user.get("first_name", db["users"][uid].get("name", "дос"))
-        db["users"][uid]["username"] = user.get("username", db["users"][uid].get("username", ""))
-    return db["users"][uid]
+        send(
+            chat,
+            "🛑 Вывод доступен только "
+            "тем пользователям, которые "
+            "осуществляли пополнение "
+            "через нашего бота.",
+            back_kb()
+        )
 
 
-def home_text(user, record):
-    name = record.get("name") or user.get("first_name") or "дос"
-    return ("Салам, %s!\n\n<b>xKassa</b> – сенин ишенимдүү акча сервисиң! 💸\n"
-            "Промокод: <code>%s</code>\n\nБаланс: <b>%s</b> сом\nКеректүү бөлүмдү тандаңыз."
-            % (name, PROMO_CODE, record.get("balance", 0)))
+# ============================================================
+# TICKETS
+# ============================================================
+def tickets(chat, message_id):
+    USERS[chat]["state"] = "menu"
+
+    edit(
+        chat,
+        message_id,
+        "🎟️ Билеттериңиз:\n\n"
+        "💎 Platinum: 0\n"
+        "🏆 Gold: 0\n"
+        "🪩 Silver: 0\n\n"
+        "🏆 Ар бир ишемби күнү "
+        "саат 20:00дө БИЛЕТ алган "
+        "катышуучулар арасында "
+        "байгелерди ойнотобуз!",
+        kb([
+            [
+                {
+                    "text": "🟰 Меню",
+                    "callback_data": "menu"
+                }
+            ]
+        ])
+    )
 
 
-def show_home(chat_id, user, message_id=None):
-    db = load_db()
-    record = user_record(db, user)
-    save_db(db)
-    text = home_text(user, record)
+# ============================================================
+# ADMIN
+# ============================================================
+def admin_kb():
+    return kb([
+        [
+            {
+                "text": "📥 Пополнения",
+                "callback_data":
+                    "admin_topups"
+            },
+            {
+                "text": "📤 Выводы",
+                "callback_data":
+                    "admin_withdraws"
+            }
+        ],
+        [
+            {
+                "text": "👥 Пользователи",
+                "callback_data":
+                    "admin_users"
+            },
+            {
+                "text": "🔄 Обновить",
+                "callback_data":
+                    "admin"
+            }
+        ]
+    ])
+
+
+def admin_panel(chat, message_id=None):
+    if chat != ADMIN_ID:
+        return
+
+    topups = sum(
+        x["status"] ==
+        "receipt_received"
+        for x in TOPUPS.values()
+    )
+
+    withdraws = sum(
+        x["status"] == "pending"
+        for x in WITHDRAWS.values()
+    )
+
+    text = (
+        "👨‍💻 Панель управления\n\n"
+        f"📥 Новые пополнения: "
+        f"{topups}\n"
+        f"📤 Новые выводы: "
+        f"{withdraws}\n"
+        f"👥 Пользователей: "
+        f"{len(USERS)}"
+    )
+
     if message_id:
-        edit(chat_id, message_id, text, main_keyboard())
+        edit(
+            chat,
+            message_id,
+            text,
+            admin_kb()
+        )
     else:
-        send(chat_id, text, main_keyboard())
+        send(
+            chat,
+            text,
+            admin_kb()
+        )
 
 
-def new_request(db, kind, uid, amount):
-    request_id = str(db["next_id"])
-    db["next_id"] += 1
-    bucket = "deposits" if kind == "deposit" else "withdrawals"
-    db[bucket][request_id] = {"user_id": uid, "amount": amount, "status": "pending", "created": int(time.time())}
-    return request_id
+# ============================================================
+# CALLBACKS
+# ============================================================
+def return_menu(query):
+    chat = query["message"]["chat"]["id"]
+    message_id = (
+        query["message"]["message_id"]
+    )
 
+    USERS.setdefault(
+        chat,
+        {"state": "menu"}
+    )["state"] = "menu"
 
-def admin_notify(text, request_id, kind):
-    keyboard = [[{"text": "✅ Одобрить", "callback_data": "admin:approve:%s:%s" % (kind, request_id)},
-                 {"text": "❌ Отклонить", "callback_data": "admin:reject:%s:%s" % (kind, request_id)}]]
-    for admin_id in ADMIN_IDS:
-        try:
-            send(admin_id, text, keyboard)
-        except Exception:
-            pass
+    # QR is a photo, so do not call editMessageText on it.
+    if query["message"].get("photo"):
+        delete(
+            chat,
+            message_id
+        )
 
+        send(
+            chat,
+            main_text(USERS[chat]),
+            menu_kb()
+        )
 
-def process_amount(chat_id, user, amount_text, kind):
-    try:
-        amount = int(amount_text.replace(" ", ""))
-        if amount <= 0 or amount > 10000000:
-            raise ValueError()
-    except ValueError:
-        send(chat_id, "Введите целое число больше нуля.", back_keyboard())
-        return
-    uid = str(user["id"])
-    db = load_db()
-    record = user_record(db, user)
-    if kind == "withdraw":
-        if amount > record.get("balance", 0):
-            send(chat_id, "Недостаточно средств на балансе. Ваш баланс: %s сом." % record.get("balance", 0), back_keyboard())
-            return
-        record["balance"] -= amount
-    request_id = new_request(db, kind, uid, amount)
-    save_db(db)
-    label = "Пополнение" if kind == "deposit" else "Вывод"
-    if kind == "deposit":
-        STATES[uid] = "receipt:" + request_id
-        caption = ("Заявка на пополнение <b>#%s</b> на сумму <b>%s сом</b> создана.\n"
-                   "Выберите банк, оплатите и отправьте сюда фото или файл чека." % (request_id, amount))
-        qr_path = ROOT / "assets" / "payment_qr.png"
-        if qr_path.exists():
-            with qr_path.open("rb") as image_file:
-                api("sendPhoto", {"chat_id": chat_id, "caption": caption},
-                    {"photo": ("payment_qr.png", image_file.read(), "image/png")})
-            send(chat_id, "Выберите банк для оплаты:", bank_keyboard())
-        else:
-            send(chat_id, caption + "\n\nQR-код появится после добавления файла assets/payment_qr.png.", bank_keyboard())
     else:
-        STATES.pop(uid, None)
-        send(chat_id, "%s на сумму <b>%s сом</b> оформлено. Номер заявки: <code>#%s</code>.\n\nЗаявка отправлена администратору." %
-             (label, amount, request_id), back_keyboard())
-        admin_notify("%s #%s\nПользователь: %s\nСумма: %s сом" %
-                     (label, request_id, uid, amount), request_id, kind)
-
-
-def handle_message(message):
-    user = message.get("from", {})
-    chat_id = message["chat"]["id"]
-    uid = str(user.get("id"))
-    text = (message.get("text") or "").strip()
-    if text.startswith("/start"):
-        STATES.pop(uid, None)
-        show_home(chat_id, user)
-        return
-    if text.startswith("/cancel"):
-        STATES.pop(uid, None)
-        show_home(chat_id, user)
-        return
-    state = STATES.get(uid)
-    if state == "deposit_amount":
-        process_amount(chat_id, user, text, "deposit")
-        return
-    if state == "withdraw_amount":
-        process_amount(chat_id, user, text, "withdraw")
-        return
-    if state and state.startswith("receipt:"):
-        request_id = state.split(":", 1)[1]
-        db = load_db()
-        request = db["deposits"].get(request_id)
-        if not request or request["user_id"] != uid:
-            STATES.pop(uid, None)
-            send(chat_id, "Заявка не найдена. Нажмите /start.")
-            return
-        photo = message.get("photo", [])
-        document = message.get("document")
-        file_id = photo[-1]["file_id"] if photo else (document or {}).get("file_id")
-        if not file_id:
-            send(chat_id, "Пожалуйста, отправьте чек фотографией или файлом.")
-            return
-        request["receipt_file_id"] = file_id
-        request["receipt_type"] = "photo" if photo else "document"
-        save_db(db)
-        STATES.pop(uid, None)
-        send(chat_id, "✅ Чек получен. Заявка отправлена на проверку.", back_keyboard())
-        for admin_id in ADMIN_IDS:
-            try:
-                if photo:
-                    api("sendPhoto", {"chat_id": admin_id, "photo": file_id, "caption": "Чек по заявке #%s" % request_id})
-                else:
-                    api("sendDocument", {"chat_id": admin_id, "document": file_id, "caption": "Чек по заявке #%s" % request_id})
-                send(admin_id, "Проверка пополнения #%s на %s сом" % (request_id, request["amount"]),
-                     [[{"text": "✅ Одобрить", "callback_data": "admin:approve:deposit:%s" % request_id},
-                       {"text": "❌ Отклонить", "callback_data": "admin:reject:deposit:%s" % request_id}]])
-            except Exception:
-                pass
-        return
-    send(chat_id, "Используйте меню. Нажмите /start.", main_keyboard())
+        edit(
+            chat,
+            message_id,
+            main_text(USERS[chat]),
+            menu_kb()
+        )
 
 
 def handle_callback(query):
-    data = query.get("data", "")
-    message = query.get("message", {})
-    chat_id = message.get("chat", {}).get("id")
-    message_id = message.get("message_id")
-    user = query.get("from", {})
-    uid = str(user.get("id"))
-    answer_callback(query["id"])
-    if data == "home":
-        show_home(chat_id, user, message_id)
-    elif data == "deposit":
-        STATES[uid] = "deposit_amount"
-        edit(chat_id, message_id, "➕ <b>Пополнение баланса</b>\n\nВведите сумму в сомах:", back_keyboard())
+    data = query.get(
+        "data",
+        ""
+    )
+
+    chat = query["message"]["chat"]["id"]
+    message_id = (
+        query["message"]["message_id"]
+    )
+
+    if data == "menu":
+        return_menu(query)
+
+    elif data == "topup":
+        show_topup(
+            chat,
+            message_id
+        )
+
+    elif data == "topup_qr":
+        ask_topup_id(
+            chat,
+            message_id
+        )
+
+    elif data == "saved_topup_id":
+        ask_amount(chat)
+
     elif data == "withdraw":
-        STATES[uid] = "withdraw_amount"
-        edit(chat_id, message_id, "🗳️ <b>Вывод средств</b>\n\nВведите сумму в сомах:", back_keyboard())
+        withdraw_menu(
+            chat,
+            message_id
+        )
+
+    elif data.startswith("wd_"):
+        ask_wallet(
+            chat,
+            message_id,
+            data[3:]
+        )
+
+    elif data == "saved_withdraw_id":
+        USERS[chat]["state"] = (
+            "withdraw_amount"
+        )
+
+        send(
+            chat,
+            "Введите сумму вывода.",
+            back_kb()
+        )
+
     elif data == "tickets":
-        db = load_db()
-        record = user_record(db, user)
-        save_db(db)
-        tickets = record.get("tickets", [])
-        body = "\n".join("• " + str(x) for x in tickets) if tickets else "Пока билетов нет."
-        edit(chat_id, message_id, "🎟️ <b>Билеттериңиз</b>\n\n" + body, back_keyboard())
-    elif data.startswith("bank:"):
-        bank = data.split(":", 1)[1]
-        url = BANK_URLS.get(bank)
-        if url:
-            edit(chat_id, message_id, "Вы выбрали <b>%s</b>. После оплаты вернитесь сюда и отправьте фото или файл чека." % bank,
-                 [[{"text": "Открыть банк", "url": url}],
-                  [{"text": "Я оплатил — отправить чек", "callback_data": "receipthelp"}],
-                  [{"text": "❌ Артка", "callback_data": "home"}]])
+        tickets(
+            chat,
+            message_id
+        )
+
+    elif data == "instructions":
+        edit(
+            chat,
+            message_id,
+            "📚 Инструкция\n\n"
+            "1️⃣ Нажмите «➕ Толтуруу».\n"
+            "2️⃣ Выберите способ пополнения.\n"
+            "3️⃣ Введите ID аккаунта.\n"
+            "4️⃣ Укажите сумму пополнения.\n"
+            "5️⃣ Выберите свой банк и выполните перевод.\n"
+            "6️⃣ После оплаты отправьте чек боту.\n\n"
+            "Если возникли проблемы, обратитесь в поддержку.",
+            back_kb()
+        )
+
+    elif data == "admin":
+        if chat == ADMIN_ID:
+            admin_panel(
+                chat,
+                message_id
+            )
         else:
-            answer_callback(query["id"], "Для этого банка пока не задана официальная ссылка.")
-    elif data == "receipthelp":
-        send(chat_id, "Отправьте фото или PDF/файл чека ответным сообщением. Заявка будет передана администратору на проверку.", back_keyboard())
-    elif data.startswith("admin:"):
-        parts = data.split(":")
-        if len(parts) != 4 or int(user.get("id", 0)) not in ADMIN_IDS:
+            answer(
+                query["id"],
+                "Нет доступа."
+            )
             return
-        action, kind, request_id = parts[1], parts[2], parts[3]
-        db = load_db()
-        bucket = "deposits" if kind == "deposit" else "withdrawals"
-        request = db[bucket].get(request_id)
-        if not request or request.get("status") != "pending":
-            answer_callback(query["id"], "Заявка уже обработана или не найдена.")
+
+    elif data == "admin_topups":
+        if chat != ADMIN_ID:
+            answer(
+                query["id"],
+                "Нет доступа."
+            )
             return
-        request["status"] = "approved" if action == "approve" else "rejected"
-        target = request["user_id"]
-        if action == "approve" and kind == "deposit":
-            db["users"].setdefault(target, {"balance": 0, "tickets": [], "name": "Пользователь"})["balance"] += request["amount"]
-        if action == "reject" and kind == "withdraw":
-            db["users"].setdefault(target, {"balance": 0, "tickets": [], "name": "Пользователь"})["balance"] += request["amount"]
-        save_db(db)
-        status = "одобрена" if action == "approve" else "отклонена"
-        edit(chat_id, message_id, "Заявка #%s %s." % (request_id, status), [])
-        try:
-            send(int(target), "Ваша заявка #%s %s." % (request_id, status))
-        except Exception:
-            pass
+
+        items = [
+            x for x in TOPUPS.values()
+            if x["status"] ==
+                "receipt_received"
+        ]
+
+        if not items:
+            text = (
+                "📥 Новых пополнений нет."
+            )
+        else:
+            lines = [
+                "📥 Новые пополнения:",
+                ""
+            ]
+
+            for item in items:
+                lines.append(
+                    f'#{item["request_id"]} | '
+                    f'ID {item["account_id"]} | '
+                    f'{item["amount"]} KGS'
+                )
+
+            text = "\n".join(lines)
+
+        edit(
+            chat,
+            message_id,
+            text,
+            admin_kb()
+        )
+
+    elif data == "admin_withdraws":
+        if chat != ADMIN_ID:
+            answer(
+                query["id"],
+                "Нет доступа."
+            )
+            return
+
+        items = [
+            x for x in WITHDRAWS.values()
+            if x["status"] ==
+                "pending"
+        ]
+
+        if not items:
+            text = (
+                "📤 Новых выводов нет."
+            )
+        else:
+            lines = [
+                "📤 Новые выводы:",
+                ""
+            ]
+
+            for item in items:
+                lines.append(
+                    f'#{item["request_id"]} | '
+                    f'ID {item["account_id"]} | '
+                    f'{item["amount"]} KGS'
+                )
+
+            text = "\n".join(lines)
+
+        edit(
+            chat,
+            message_id,
+            text,
+            admin_kb()
+        )
+
+    elif data == "admin_users":
+        if chat != ADMIN_ID:
+            answer(
+                query["id"],
+                "Нет доступа."
+            )
+            return
+
+        lines = [
+            f"👥 Пользователей: "
+            f"{len(USERS)}",
+            ""
+        ]
+
+        for uid, user in list(
+            USERS.items()
+        )[:30]:
+            lines.append(
+                f'{uid} | баланс: '
+                f'{user.get("balance", 0)} KGS'
+            )
+
+        edit(
+            chat,
+            message_id,
+            "\n".join(lines),
+            admin_kb()
+        )
+
+    elif data.startswith("approve_"):
+        if chat != ADMIN_ID:
+            answer(
+                query["id"],
+                "Нет доступа."
+            )
+            return
+
+        rid = int(
+            data.split("_", 1)[1]
+        )
+
+        item = TOPUPS.get(rid)
+
+        if item and item["status"] == (
+            "receipt_received"
+        ):
+            item["status"] = "approved"
+
+            user = USERS[
+                item["chat_id"]
+            ]
+
+            user["balance"] = (
+                user.get("balance", 0)
+                + item["amount"]
+            )
+
+            send(
+                item["chat_id"],
+                "✅ Пополнение подтверждено!\n\n"
+                f'🆔 ID: '
+                f'{item["account_id"]}\n'
+                f'💰 Сумма: '
+                f'{item["amount"]} KGS\n'
+                "🎁 Бонус: 0 KGS"
+            )
+
+            edit(
+                chat,
+                message_id,
+                f"✅ Заявка #{rid} "
+                "подтверждена.",
+                admin_kb()
+            )
+
+    elif data.startswith("reject_"):
+        if chat != ADMIN_ID:
+            answer(
+                query["id"],
+                "Нет доступа."
+            )
+            return
+
+        rid = int(
+            data.split("_", 1)[1]
+        )
+
+        item = TOPUPS.get(rid)
+
+        if item and item["status"] == (
+            "receipt_received"
+        ):
+            item["status"] = "rejected"
+
+            send(
+                item["chat_id"],
+                "Ваш перевод не поступил!\n"
+                "Свяжитесь с Оператором!\n\n"
+                "@xkassasupport_bot @xkassa"
+            )
+
+            send(
+                item["chat_id"],
+                main_text(
+                    USERS[item["chat_id"]]
+                ),
+                menu_kb()
+            )
+
+            edit(
+                chat,
+                message_id,
+                f"❌ Заявка #{rid} "
+                "отклонена.",
+                admin_kb()
+            )
+
+    answer(query["id"])
 
 
-def main():
-    if not BOT_TOKEN or BOT_TOKEN == "PASTE_BOT_TOKEN_HERE":
-        print("ОШИБКА: добавьте токен бота в config.py. См. README.md")
+# ============================================================
+# USER TEXT
+# ============================================================
+def handle_text(message):
+    user = ensure_user(message)
+    chat = message["chat"]["id"]
+
+    text = message.get(
+        "text",
+        ""
+    ).strip()
+
+    state = user.get(
+        "state",
+        "menu"
+    )
+
+    if state == "topup_id":
+        delete(
+            chat,
+            message["message_id"]
+        )
+
+        if not text.isdigit():
+            send(
+                chat,
+                "❌ ID должен содержать "
+                "только цифры."
+            )
+            return
+
+        user["account_id"] = text
+
+        ask_amount(chat)
         return
-    print("xKassa MVP запущен. Остановка: Ctrl+C")
+
+    if state == "topup_amount":
+        delete(
+            chat,
+            message["message_id"]
+        )
+
+        clean = (
+            text
+            .replace(" ", "")
+            .replace(",", "")
+        )
+
+        if not clean.isdigit():
+            send(
+                chat,
+                "❌ Введите сумму "
+                "только цифрами."
+            )
+            return
+
+        amount = int(clean)
+
+        if amount < MIN_AMOUNT:
+            send(
+                chat,
+                "❌ Минимальная сумма: "
+                "500 KGS"
+            )
+            return
+
+        if amount > MAX_AMOUNT:
+            send(
+                chat,
+                "❌ Максимальная сумма: "
+                "500 000 KGS"
+            )
+            return
+
+        item = create_topup(
+            chat,
+            amount
+        )
+
+        user["state"] = (
+            "awaiting_receipt"
+        )
+
+        # IMPORTANT:
+        # This call is intentionally simple and is the first
+        # thing that happens after a valid amount.
+        show_payment(
+            chat,
+            item
+        )
+
+        return
+
+    if state == "withdraw_wallet":
+        user["wallet"] = text
+
+        delete(
+            chat,
+            message["message_id"]
+        )
+
+        user["state"] = (
+            "withdraw_id"
+        )
+
+        ask_withdraw_id(chat)
+        return
+
+    if state == "withdraw_id":
+        delete(
+            chat,
+            message["message_id"]
+        )
+
+        if not user.get("account_id"):
+            send(
+                chat,
+                "🛑 Сначала пополните "
+                "баланс через бота."
+            )
+            return
+
+        if text != str(
+            user["account_id"]
+        ):
+            send(
+                chat,
+                "🛑 ID не совпадает "
+                "с аккаунтом пополнения."
+            )
+            return
+
+        user["state"] = (
+            "withdraw_amount"
+        )
+
+        send(
+            chat,
+            "Введите сумму вывода.",
+            back_kb()
+        )
+        return
+
+    if state == "withdraw_amount":
+        delete(
+            chat,
+            message["message_id"]
+        )
+
+        clean = (
+            text
+            .replace(" ", "")
+            .replace(",", "")
+        )
+
+        if not clean.isdigit():
+            send(
+                chat,
+                "❌ Введите сумму "
+                "только цифрами."
+            )
+            return
+
+        amount = int(clean)
+
+        if amount <= 0:
+            send(
+                chat,
+                "❌ Сумма должна быть "
+                "больше 0."
+            )
+            return
+
+        if amount > user.get(
+            "balance",
+            0
+        ):
+            send(
+                chat,
+                "❌ Недостаточно средств."
+            )
+            return
+
+        global NEXT_WITHDRAW_ID
+
+        item = {
+            "request_id":
+                NEXT_WITHDRAW_ID,
+            "chat_id":
+                chat,
+            "account_id":
+                user["account_id"],
+            "wallet":
+                user.get("wallet"),
+            "method":
+                user.get(
+                    "withdraw_method"
+                ),
+            "amount":
+                amount,
+            "status":
+                "pending"
+        }
+
+        WITHDRAWS[
+            NEXT_WITHDRAW_ID
+        ] = item
+
+        NEXT_WITHDRAW_ID += 1
+
+        send(
+            ADMIN_ID,
+            "📤 НОВАЯ ЗАЯВКА "
+            "НА ВЫВОД\n\n"
+            f'🆔 ID: '
+            f'{item["account_id"]}\n'
+            f'💰 Сумма: '
+            f'{amount} KGS\n'
+            f'💳 Кошелёк: '
+            f'{item["wallet"]}\n'
+            f'🏦 Метод: '
+            f'{item["method"]}'
+        )
+
+        user["state"] = "menu"
+
+        send(
+            chat,
+            "✅ Заявка на вывод "
+            "принята на проверку."
+        )
+
+        return
+
+    # Any other user text disappears.
+    delete(
+        chat,
+        message["message_id"]
+    )
+
+    send(
+        chat,
+        "Используйте кнопки меню.",
+        menu_kb()
+    )
+
+
+# ============================================================
+# UPDATE PROCESSING
+# ============================================================
+def process_update(update):
+    if "callback_query" in update:
+        try:
+            handle_callback(
+                update["callback_query"]
+            )
+        except Exception as e:
+            print(
+                "CALLBACK ERROR:",
+                repr(e)
+            )
+        return
+
+    message = update.get(
+        "message"
+    )
+
+    if not message:
+        return
+
+    chat = message["chat"]["id"]
+
+    text = message.get(
+        "text",
+        ""
+    ).strip()
+
+    if text.startswith("/start"):
+        start(message)
+        return
+
+    if text == "/admin":
+        if chat == ADMIN_ID:
+            admin_panel(
+                ADMIN_ID
+            )
+        else:
+            send(
+                chat,
+                "⛔ Доступ запрещён."
+            )
+        return
+
+    user = ensure_user(message)
+
+    # Receipt photo/document.
+    if user.get("state") == (
+        "awaiting_receipt"
+    ):
+        if (
+            "photo" in message
+            or "document" in message
+        ):
+            handle_receipt(message)
+            return
+
+    if "text" in message:
+        try:
+            handle_text(message)
+        except Exception as e:
+            print(
+                "TEXT ERROR:",
+                repr(e)
+            )
+            send(
+                chat,
+                "⚠️ Произошла ошибка. "
+                "Попробуйте ещё раз."
+            )
+        return
+
+    delete(
+        chat,
+        message.get("message_id")
+    )
+
+
+# ============================================================
+# RUN
+# ============================================================
+def run():
+    if TOKEN == (
+        "ВСТАВЬ_НОВЫЙ_ТОКЕН_СЮДА"
+    ):
+        print(
+            "ОШИБКА: вставь новый токен "
+            "бота в TOKEN."
+        )
+        return
+
+    api(
+        "deleteWebhook",
+        {
+            "drop_pending_updates":
+                True
+        }
+    )
+
+    # Configure Telegram's native description card.
+    set_bot_description()
+
+    print("BOT STARTED")
+    print("ADMIN ID:", ADMIN_ID)
+
     offset = None
+
     while True:
         try:
-            updates = api("getUpdates", {"timeout": 50, "offset": offset, "allowed_updates": ["message", "callback_query"]})
-            for update in updates:
-                offset = update["update_id"] + 1
-                try:
-                    if "message" in update:
-                        handle_message(update["message"])
-                    elif "callback_query" in update:
-                        handle_callback(update["callback_query"])
-                except Exception as exc:
-                    print("Ошибка обработки обновления:", exc)
+            params = {
+                "timeout": 50,
+                "allowed_updates":
+                    json.dumps([
+                        "message",
+                        "callback_query"
+                    ])
+            }
+
+            if offset is not None:
+                params["offset"] = offset
+
+            result = api(
+                "getUpdates",
+                params,
+                timeout=65
+            )
+
+            if not result or not result.get(
+                "ok"
+            ):
+                time.sleep(3)
+                continue
+
+            for update in result.get(
+                "result",
+                []
+            ):
+                offset = (
+                    update["update_id"]
+                    + 1
+                )
+
+                process_update(
+                    update
+                )
+
         except KeyboardInterrupt:
-            print("Бот остановлен.")
+            print("BOT STOPPED")
             break
-        except Exception as exc:
-            print("Ошибка соединения:", exc)
-            time.sleep(3)
+
+        except Exception as e:
+            print(
+                "LOOP ERROR:",
+                repr(e)
+            )
+            time.sleep(5)
 
 
 if __name__ == "__main__":
-    main()
+    run()
