@@ -1,0 +1,6 @@
+config.py
+data/database.json
+data/database.tmp
+__pycache__/
+*.pyc
+.env
