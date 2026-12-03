@@ -4,3 +4,5 @@ data/database.tmp
 __pycache__/
 *.pyc
 .env
+data/bot_state.pkl
+data/bot_state.tmp
