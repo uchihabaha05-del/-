@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# xKassa — fresh one-file MVP for Pydroid 3
+# xKassa — one-file Telegram worker for Railway 24/7
 # Runtime dependencies: Python standard library ONLY.
 # No aiogram, telebot, requests or qrcode are required.
 
@@ -1844,7 +1844,7 @@ def run():
         "deleteWebhook",
         {
             "drop_pending_updates":
-                True
+                False
         }
     )
 
