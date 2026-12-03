@@ -1,0 +1,1 @@
+# xKassa uses only Python standard-library modules; no pip packages required.
